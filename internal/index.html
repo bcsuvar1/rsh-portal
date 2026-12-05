@@ -1,0 +1,148 @@
+<!doctype html>
+<!--
+  Login page for the internal RSH portal, published at ri.dgcities.com/internal/.
+  Holds nothing confidential: after an emailed sign-in link, it downloads the
+  internal build from the private Supabase bucket "internal" (readable only by
+  emails on public.internal_users) and shows it full-window.
+  publish.py fills in https://fygnjmrtpsdlkmjkbgwx.supabase.co / eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ5Z25qbXJ0cHNkbGttamtiZ3d4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI1OTI1OTIsImV4cCI6MjEwODE2ODU5Mn0.cfkFd6zhTr7mQYyAy1lJUF5Sjt55UiMUUu9GBReKYTY from the template.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>RSH Portal – Internal</title>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<style>
+  :root { --green:#035341; --lime:#CFEF6C; --ink:#1a1a1a; --muted:#5f6b66; --line:#dfe6e3; --bg:#f4f7f6; --err:#b91c1c; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { height:100%; }
+  body { font-family:'Poppins',system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  .screen { min-height:100%; display:flex; align-items:center; justify-content:center; padding:24px 16px; }
+  .card { width:100%; max-width:400px; background:#fff; border-radius:14px; box-shadow:0 8px 30px rgba(3,83,65,.12); overflow:hidden; }
+  .head { background:var(--green); padding:22px 26px; color:#fff; }
+  .brand { display:flex; align-items:center; gap:8px; color:var(--lime); font-weight:700; font-size:13px; }
+  .brand i { width:10px; height:10px; border-radius:50%; background:var(--lime); display:inline-block; }
+  .head h1 { font-size:20px; font-weight:600; margin-top:12px; line-height:1.3; }
+  .body { padding:24px 26px 26px; }
+  .body p { font-size:13.5px; line-height:1.55; color:var(--muted); }
+  label { display:block; font-size:12px; font-weight:600; margin:18px 0 6px; }
+  input { width:100%; font:inherit; font-size:14px; padding:10px 12px; border:1.5px solid var(--line); border-radius:8px; }
+  input:focus { outline:none; border-color:var(--green); }
+  button { margin-top:14px; width:100%; font:inherit; font-weight:600; font-size:14px; padding:11px; border:0; border-radius:8px; background:var(--green); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  button.link { background:none; color:var(--green); width:auto; padding:0; margin-top:16px; font-size:13px; text-decoration:underline; }
+  .msg { margin-top:14px; font-size:13px; line-height:1.5; }
+  .msg.err { color:var(--err); }
+  .spin { width:28px; height:28px; border:3px solid var(--line); border-top-color:var(--green); border-radius:50%; animation:s 0.8s linear infinite; margin:0 auto 14px; }
+  @keyframes s { to { transform:rotate(360deg); } }
+  #portal { position:fixed; inset:0; width:100%; height:100%; border:0; background:#fff; }
+  #signout { position:fixed; left:10px; bottom:10px; z-index:10; width:auto; margin:0; padding:5px 10px; font-size:11px; font-weight:500;
+             background:rgba(3,83,65,.85); border-radius:14px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+
+<div class="screen" id="login" hidden>
+  <div class="card">
+    <div class="head"><div class="brand"><i></i>DG Cities</div><h1>RSH Regulatory Intelligence Portal – internal</h1></div>
+    <form class="body" id="form">
+      <p>This version includes the stock transfer tools and is available to invited people only. Enter your email and we'll send you a sign-in link.</p>
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" required>
+      <button id="send" type="submit">Email me a sign-in link</button>
+      <div class="msg" id="formMsg" role="status"></div>
+    </form>
+  </div>
+</div>
+
+<div class="screen" id="status" hidden>
+  <div class="card"><div class="body" style="text-align:center">
+    <div class="spin" id="statusSpin"></div>
+    <p id="statusText">Loading…</p>
+    <button class="link" id="statusOut" hidden>Sign out</button>
+  </div></div>
+</div>
+
+<iframe id="portal" title="RSH Regulatory Intelligence Portal" hidden></iframe>
+<button id="signout" hidden>Sign out</button>
+
+<script>
+const SUPABASE_URL = 'https://fygnjmrtpsdlkmjkbgwx.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ5Z25qbXJ0cHNkbGttamtiZ3d4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI1OTI1OTIsImV4cCI6MjEwODE2ODU5Mn0.cfkFd6zhTr7mQYyAy1lJUF5Sjt55UiMUUu9GBReKYTY';
+const BUCKET = 'internal', OBJECT = 'index.html';
+
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+});
+const $ = id => document.getElementById(id);
+const show = id => ['login', 'status', 'portal', 'signout'].forEach(x => $(x).hidden = !(x === id || (id === 'portal' && x === 'signout')));
+const status = (text, { spin = true, signOut = false } = {}) => {
+  $('statusText').textContent = text; $('statusSpin').hidden = !spin; $('statusOut').hidden = !signOut; show('status');
+};
+let loaded = false;
+
+async function openPortal() {
+  if (loaded) return;
+  status('Loading the portal…');
+  const { data: allowed, error: aErr } = await sb.rpc('is_internal_user');
+  if (aErr || !allowed) {
+    const { data: { user } } = await sb.auth.getUser();
+    status(`${user?.email || 'This account'} doesn't have access to the internal portal. Ask the DG Cities team to add you.`, { spin: false, signOut: true });
+    return;
+  }
+  const { data: file, error } = await sb.storage.from(BUCKET).download(OBJECT);
+  if (error || !file) {
+    status('The portal could not be loaded. Please refresh, or contact the DG Cities team if this keeps happening.', { spin: false, signOut: true });
+    return;
+  }
+  const html = await file.text();  // stored as text/plain; rendered here as HTML
+  $('portal').src = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  loaded = true;
+  show('portal');
+}
+
+async function signOut() {
+  await sb.auth.signOut();
+  location.replace(location.pathname);
+}
+$('signout').onclick = $('statusOut').onclick = signOut;
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const email = $('email').value.trim().toLowerCase();
+  $('send').disabled = true; $('formMsg').className = 'msg'; $('formMsg').textContent = 'Sending…';
+  const { error } = await sb.auth.signInWithOtp({
+    email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname }
+  });
+  $('send').disabled = false;
+  // Same message whether or not the address has an account, so the form doesn't reveal who is invited.
+  if (error && !/signups not allowed|user not found/i.test(error.message)) {
+    $('formMsg').className = 'msg err'; $('formMsg').textContent = 'Something went wrong: ' + error.message;
+  } else {
+    $('formMsg').textContent = `If ${email} has been invited, a sign-in link is on its way.`;
+  }
+};
+
+sb.auth.onAuthStateChange((event, session) => {
+  if (session) openPortal();
+  else if (!loaded) show('login');
+});
+(async () => {
+  const params = new URLSearchParams(location.hash.slice(1));
+  if (params.get('error_description')) {
+    show('login');
+    $('formMsg').className = 'msg err';
+    $('formMsg').textContent = params.get('error_description').replace(/\+/g, ' ') + ' – request a new link below.';
+    history.replaceState(null, '', location.pathname);
+    return;
+  }
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) { history.replaceState(null, '', location.pathname); openPortal(); }
+  else show('login');
+})();
+</script>
+</body>
+</html>
