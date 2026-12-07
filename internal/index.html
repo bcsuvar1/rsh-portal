@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   Login page for the internal RSH portal, published at ri.dgcities.com/internal/.
-  Holds nothing confidential: after an emailed sign-in link, it downloads the
+  Holds nothing confidential: after an emailed sign-in code, it downloads the
   internal build from the private Supabase bucket "internal" (readable only by
   emails on public.internal_users) and replaces this page with it in place
   (document.write), so the portal runs at this URL: its history.pushState
@@ -15,7 +15,10 @@
 <meta name="robots" content="noindex,nofollow">
 <title>RSH Portal – Internal</title>
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<!-- integrity: the browser refuses the file if the CDN copy ever changes. A new version needs a new hash:
+     curl -sL <url> | openssl dgst -sha384 -binary | openssl base64 -A -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"
+        integrity="sha384-0w2KAL2YHP6wKOkUDzkCDGgVvfmHnj02DHeQ6XcHOgTfFsGyonKOpShMH1x6nk9o" crossorigin="anonymous"></script>
 <style>
   :root { --green:#035341; --lime:#CFEF6C; --ink:#1a1a1a; --muted:#5f6b66; --line:#dfe6e3; --bg:#f4f7f6; --err:#b91c1c; }
   * { box-sizing:border-box; margin:0; padding:0; }
@@ -48,11 +51,21 @@
   <div class="card">
     <div class="head"><div class="brand"><i></i>DG Cities</div><h1>RSH Regulatory Intelligence Portal – internal</h1></div>
     <form class="body" id="form">
-      <p>This version includes the stock transfer tools and is available to invited people only. Enter your email and we'll send you a sign-in link.</p>
+      <p>This version includes the stock transfer tools and is available to invited people only. Enter your email and we'll send you a sign-in code.</p>
       <label for="email">Email</label>
-      <input id="email" type="email" autocomplete="email" required>
-      <button id="send" type="submit">Email me a sign-in link</button>
+      <input id="email" type="email" autocomplete="email" maxlength="254" required>
+      <button id="send" type="submit">Email me a code</button>
       <div class="msg" id="formMsg" role="status"></div>
+    </form>
+    <form class="body" id="codeForm" hidden>
+      <p id="codeIntro"></p>
+      <label for="code">Code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10"
+             placeholder="12345678" required>
+      <button id="verify" type="submit">Sign in</button>
+      <div class="msg" id="codeMsg" role="status"></div>
+      <button class="link" id="resend" type="button">Send a new code</button>
+      <button class="link" id="restart" type="button" style="margin-left:14px">Use a different email</button>
     </form>
   </div>
 </div>
@@ -72,7 +85,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const BUCKET = 'internal', OBJECT = 'index.html';
 
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+  // Sign-in is by emailed code only, so a session never arrives in the address bar.
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
 });
 const $ = id => document.getElementById(id);
 const show = id => ['login', 'status'].forEach(x => $(x).hidden = x !== id);
@@ -114,39 +128,59 @@ async function signOut() {
 window.__rshSignOut = signOut;
 $('statusOut').onclick = signOut;
 
+let email = '';
+const say = (id, text, err = false) => { $(id).className = err ? 'msg err' : 'msg'; $(id).textContent = text; };
+const step = which => { $('form').hidden = which !== 'email'; $('codeForm').hidden = which !== 'code'; show('login'); };
+
+async function sendCode(msgId) {
+  // A first sign-in creates the account, but only for emails on public.internal_users:
+  // the Before User Created hook refuses everyone else ("invitation only").
+  const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+  // Not invited gives the same answer as invited, so the form doesn't reveal who has access.
+  if (!error || /signups not allowed|user not found|invitation only/i.test(error.message)) return true;
+  say(msgId, /after \d+ seconds|rate limit/i.test(error.message)
+    ? 'A code was sent a moment ago. Please wait a minute before asking for another.'
+    : 'Something went wrong: ' + error.message, true);
+  return false;
+}
+
 $('form').onsubmit = async e => {
   e.preventDefault();
-  const email = $('email').value.trim().toLowerCase();
-  $('send').disabled = true; $('formMsg').className = 'msg'; $('formMsg').textContent = 'Sending…';
-  const { error } = await sb.auth.signInWithOtp({
-    email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname }
-  });
+  email = $('email').value.trim().toLowerCase();
+  $('send').disabled = true; say('formMsg', 'Sending…');
+  const ok = await sendCode('formMsg');
   $('send').disabled = false;
-  // Same message whether or not the address has an account, so the form doesn't reveal who is invited.
-  if (error && !/signups not allowed|user not found/i.test(error.message)) {
-    $('formMsg').className = 'msg err'; $('formMsg').textContent = 'Something went wrong: ' + error.message;
-  } else {
-    $('formMsg').textContent = `If ${email} has been invited, a sign-in link is on its way.`;
-  }
+  if (!ok) return;
+  say('formMsg', '');
+  $('codeIntro').textContent = `If ${email} has been invited, we've emailed it a code. It works for 10 minutes. Enter it below.`;
+  $('code').value = ''; say('codeMsg', ''); step('code'); $('code').focus();
 };
+
+$('codeForm').onsubmit = async e => {
+  e.preventDefault();
+  const token = $('code').value.replace(/\s/g, '');
+  $('verify').disabled = true; say('codeMsg', 'Checking…');
+  const { error } = await sb.auth.verifyOtp({ email, token, type: 'email' });
+  $('verify').disabled = false;
+  if (error) say('codeMsg', 'That code is wrong or has expired. Check the latest email, or send a new code.', true);
+  // On success onAuthStateChange opens the portal.
+};
+
+$('resend').onclick = async () => {
+  say('codeMsg', 'Sending…');
+  if (await sendCode('codeMsg')) say('codeMsg', 'New code sent. Only the newest code works.');
+};
+$('restart').onclick = () => { say('formMsg', ''); step('email'); $('email').focus(); };
 
 sb.auth.onAuthStateChange((event, session) => {
   if (session) openPortal();
-  else if (!loaded) show('login');
+  else if (!loaded && $('codeForm').hidden) step('email');
 });
 (async () => {
-  const params = new URLSearchParams(location.hash.slice(1));
-  if (params.get('error_description')) {
-    show('login');
-    $('formMsg').className = 'msg err';
-    $('formMsg').textContent = params.get('error_description').replace(/\+/g, ' ') + ' – request a new link below.';
-    history.replaceState(null, '', location.pathname + location.search);
-    return;
-  }
+  // Links from old sign-in emails no longer sign anyone in; tidy their leftovers from the address.
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   const { data: { session } } = await sb.auth.getSession();
-  // Drop the sign-in tokens from the address but keep ?provider= for deep links.
-  if (session) { history.replaceState(null, '', location.pathname + location.search); openPortal(); }
-  else show('login');
+  if (session) openPortal(); else step('email');
 })();
 })();
 </script>
